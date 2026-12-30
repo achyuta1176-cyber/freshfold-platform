@@ -304,9 +304,9 @@ function PendingApplication({ role, status, email, onSignOut }: { role: Role; st
 
 const navByRole: Record<Role, {label:string, icon:any}[]> = {
   customer: [{label:'Overview',icon:ClipboardList},{label:'Find laundry',icon:Search},{label:'Dry cleaning',icon:Shirt},{label:'My orders',icon:PackageCheck},{label:'Pickup & delivery',icon:Truck},{label:'Payments',icon:CreditCard},{label:'AI clothing inspection',icon:Camera},{label:'My addresses',icon:MapPin},{label:'Profile & settings',icon:Settings}],
-  shop_owner: [{label:'Overview',icon:ClipboardList},{label:'Business profile',icon:Store},{label:'Shop verification',icon:ShieldCheck},{label:'Services & pricing',icon:WashingMachine},{label:'Incoming orders',icon:PackageCheck},{label:'Pickup management',icon:Truck},{label:'Quality inspection',icon:Camera},{label:'Employees',icon:Users},{label:'Revenue & reports',icon:CreditCard}],
+  shop_owner: [{label:'Overview',icon:ClipboardList},{label:'Business profile',icon:Store},{label:'Shop verification',icon:ShieldCheck},{label:'Services & pricing',icon:WashingMachine},{label:'Incoming orders',icon:PackageCheck},{label:'Pickup management',icon:Truck},{label:'Quality inspection',icon:Camera},{label:'Employees',icon:Users},{label:'Revenue & reports',icon:CreditCard},{label:'Profile & settings',icon:Settings}],
   delivery: [{label:'Overview',icon:ClipboardList},{label:'New assignments',icon:PackageCheck},{label:'Pickup tasks',icon:Truck},{label:'Delivery tasks',icon:MapPin},{label:'Navigation',icon:Map},{label:'Earnings',icon:CreditCard},{label:'Availability',icon:Clock3},{label:'Profile',icon:UserRound}],
-  admin: [{label:'Overview',icon:ClipboardList},{label:'Shop approvals',icon:Store},{label:'Delivery approvals',icon:Truck},{label:'Customers',icon:Users},{label:'All orders',icon:PackageCheck},{label:'Payments & refunds',icon:CreditCard},{label:'Complaints',icon:AlertCircle},{label:'Audit & security',icon:ShieldCheck},{label:'Platform settings',icon:Settings}]
+  admin: [{label:'Overview',icon:ClipboardList},{label:'Shop approvals',icon:Store},{label:'Delivery approvals',icon:Truck},{label:'Customers',icon:Users},{label:'All orders',icon:PackageCheck},{label:'Payments & refunds',icon:CreditCard},{label:'Complaints',icon:AlertCircle},{label:'Audit & security',icon:ShieldCheck},{label:'Platform settings',icon:Settings},{label:'Profile & settings',icon:UserRound}]
 }
 function AdminApplications({ requestedRole }: { requestedRole: 'shop_owner' | 'delivery' }) {
   const [rows, setRows] = useState<any[]>([])
@@ -345,11 +345,135 @@ function Dashboard({ role, email, activeNav, setActiveNav, menuOpen, setMenuOpen
   role:Role,email:string,activeNav:string,setActiveNav:(v:string)=>void,menuOpen:boolean,setMenuOpen:(v:boolean)=>void,onSignOut:()=>void
 }) {
   const [profileName,setProfileName]=useState('')
-  useEffect(()=>{ if(supabase) supabase.auth.getUser().then(({data})=>setProfileName(String(data.user?.user_metadata?.full_name??''))) },[])
+  const [nickname,setNickname]=useState('')
+  const [phone,setPhone]=useState('')
+  const [avatarUrl,setAvatarUrl]=useState('')
+  const [profileBusy,setProfileBusy]=useState(false)
+  const [profileMessage,setProfileMessage]=useState('')
+  const [profileMenu,setProfileMenu]=useState(false)
+  const [demoExpanded,setDemoExpanded]=useState(true)
   const nav = navByRole[role]
   const selected = nav.find(n=>n.label===activeNav) ?? nav[0]
   const SelectedIcon = selected.icon
   const roleTitle = roleLabels[role]
+
+  useEffect(()=>{
+    let alive=true
+    const load=async()=>{
+      if(!supabase) return
+      const {data:{user}}=await supabase.auth.getUser()
+      if(!alive||!user) return
+      const name=String(user.user_metadata?.nickname||user.user_metadata?.full_name||'')
+      setProfileName(name);setNickname(name);setPhone(String(user.user_metadata?.phone||''));setAvatarUrl(String(user.user_metadata?.avatar_url||''))
+    }
+    void load()
+    return ()=>{alive=false}
+  },[])
+
+  const saveProfile=async()=>{
+    if(!supabase){setProfileMessage('Connect Supabase to save profile changes.');return}
+    setProfileBusy(true);setProfileMessage('')
+    try{
+      const {data:{user},error:getError}=await supabase.auth.getUser()
+      if(getError||!user) throw getError||new Error('Please sign in again.')
+      const {error:metaError}=await supabase.auth.updateUser({data:{nickname:nickname.trim(),full_name:nickname.trim(),phone:phone.trim(),avatar_url:avatarUrl}})
+      if(metaError) throw metaError
+      const {error:rowError}=await supabase.from('profiles').update({full_name:nickname.trim(),nickname:nickname.trim(),phone:phone.trim(),avatar_url:avatarUrl||null}).eq('id',user.id)
+      if(rowError) setProfileMessage('Profile updated in your sign-in account. Apply the included profile migration to also save the profile-table fields: '+rowError.message)
+      else setProfileMessage('Your profile has been updated.')
+      setProfileName(nickname.trim())
+    }catch(error){setProfileMessage(error instanceof Error?error.message:'Could not update profile.')}
+    finally{setProfileBusy(false)}
+  }
+
+  const uploadAvatar=async(file?:File)=>{
+    if(!file)return
+    if(!supabase){setProfileMessage('Connect Supabase before uploading a profile photo.');return}
+    if(!file.type.startsWith('image/')){setProfileMessage('Choose an image file.');return}
+    if(file.size>5*1024*1024){setProfileMessage('Choose an image smaller than 5 MB.');return}
+    setProfileBusy(true);setProfileMessage('')
+    try{
+      const {data:{user}}=await supabase.auth.getUser()
+      if(!user)throw new Error('Please sign in again.')
+      const ext=file.name.split('.').pop()?.toLowerCase()||'jpg'
+      const path=`${user.id}/avatar-${Date.now()}.${ext}`
+      const {error:uploadError}=await supabase.storage.from('avatars').upload(path,file,{upsert:true,contentType:file.type})
+      if(uploadError)throw uploadError
+      const {data}=supabase.storage.from('avatars').getPublicUrl(path)
+      setAvatarUrl(data.publicUrl)
+      const {error:updateError}=await supabase.auth.updateUser({data:{avatar_url:data.publicUrl}})
+      if(updateError)throw updateError
+      setProfileMessage('Photo uploaded. Select Save profile to update your profile record.')
+    }catch(error){setProfileMessage(error instanceof Error?error.message:'Photo upload failed. Check the avatars storage bucket and its policies.')}
+    finally{setProfileBusy(false)}
+  }
+
+  const demoCustomer = <div className="demo-order-card">
+    <div className="demo-card-top"><span className="demo-tag">DEMO DATA · NOT A REAL ORDER</span><span className="demo-status">Cleaning in progress</span></div>
+    <div className="demo-order-heading"><div className="demo-garment-icon"><Shirt size={25}/></div><div><h3>Achyuta's garment care</h3><p>Order FF-DEMO-001 · Royal Garment Care, Patna (fictional shop)</p></div></div>
+    <div className="demo-order-grid"><div><small>Garment</small><strong>1 formal shirt</strong></div><div><small>Service</small><strong>Premium dry cleaning</strong></div><div><small>Sample total</small><strong>₹180</strong></div><div><small>Expected return</small><strong>After 2 days</strong></div></div>
+    <div className="demo-timeline"><span className="done">Order placed</span><span className="done">Received by shop</span><span className="current">AI inspection</span><span>Cleaning</span><span>Ready for delivery</span></div>
+  </div>
+
+  const renderPage=()=>{
+    if(activeNav==='Profile' || activeNav==='Profile & settings') return <div className="feature-grid profile-layout">
+      <section className="feature-panel profile-editor"><div className="feature-heading"><div><span className="panel-icon"><UserRound size={18}/></span><div><h2>Your profile</h2><p>Update how your details appear across FreshFold.</p></div></div></div>
+        <div className="avatar-editor"><div className="avatar-large">{avatarUrl?<img src={avatarUrl} alt="Profile"/>:(nickname||profileName||'F').slice(0,1).toUpperCase()}</div><div><strong>Profile photograph</strong><p>JPG, PNG or WebP · Maximum 5 MB</p><label className="button button-outline upload-label">Upload photo<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>void uploadAvatar(e.target.files?.[0])}/></label></div></div>
+        <label className="profile-field">Nickname<input value={nickname} onChange={e=>setNickname(e.target.value)} placeholder="Enter your nickname"/></label>
+        <label className="profile-field">Registered email<input value={email} readOnly/></label>
+        <label className="profile-field">Phone number<input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="Enter phone number"/></label>
+        <div className="profile-actions"><button className="button button-gold" disabled={profileBusy} onClick={()=>void saveProfile()}>{profileBusy?'Saving…':'Save profile'}</button><button className="button button-outline" onClick={onSignOut}>Sign out</button></div>
+        {profileMessage&&<div className="notice notice-info">{profileMessage}</div>}
+      </section>
+      <aside className="feature-panel"><span className="demo-tag">ACCOUNT SECURITY</span><h3>Account information</h3><p className="feature-muted">Your account role is <strong>{roleTitle}</strong>. Access to orders and business data is controlled by your signed-in identity and Supabase policies.</p><div className="detail-line"><span>Account email</span><strong>{email||'Not available'}</strong></div><div className="detail-line"><span>Account type</span><strong>{roleTitle}</strong></div><div className="detail-line"><span>Authentication</span><strong>{isSupabaseConfigured?'Supabase Auth':'Not configured'}</strong></div></aside>
+    </div>
+
+    if(role==='customer' && activeNav==='Overview') return <><div className="feature-grid"><section className="feature-panel"><div className="feature-heading"><div><span className="panel-icon"><ClipboardList size={18}/></span><div><h2>Your FreshFold overview</h2><p>Your services and recent garment-care activity.</p></div></div><span className="demo-tag">SAMPLE PREVIEW</span></div>{demoCustomer}</section><aside className="feature-panel quick-panel"><h2>Quick access</h2>{['Find laundry','Dry cleaning','My orders','AI clothing inspection'].map((label,i)=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}><span>{label}</span><ArrowRight size={15}/></button>)}</aside></div><DemoReceipt/></>
+
+    if(role==='customer' && activeNav==='Dry cleaning') return <><section className="feature-panel service-hero"><div><span className="demo-tag">GARMENT CARE COLLECTION</span><h2>Thoughtful care for every fabric.</h2><p>Choose a garment category to explore the dry-cleaning service. Prices shown below are illustrative and must be confirmed by a participating shop.</p></div><img src="https://images.unsplash.com/photo-1598033129183-c4f50c736f10?auto=format&fit=crop&w=900&q=85" alt="Garments on hangers"/></section><div className="garment-grid">{[{name:'Formal shirts',price:'From ₹120 / piece',img:'https://images.unsplash.com/photo-1598033129183-c4f50c736f10?auto=format&fit=crop&w=500&q=80'},{name:'Sarees',price:'Shop quotation required',img:'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=500&q=80'},{name:'Suits & blazers',price:'Shop quotation required',img:'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=500&q=80'},{name:'Dresses & delicate wear',price:'Shop quotation required',img:'https://images.unsplash.com/photo-1539008835657-9e8e9680c956?auto=format&fit=crop&w=500&q=80'}].map(item=><article className="garment-card" key={item.name}><img src={item.img} alt={item.name}/><div><h3>{item.name}</h3><p>{item.price}</p><button className="text-action" onClick={()=>setActiveNav('Find laundry')}>Find a shop <ArrowRight size={14}/></button></div></article>)}</div></>
+
+    if(role==='customer' && activeNav==='AI clothing inspection') return <div className="feature-grid"><section className="feature-panel"><span className="demo-tag">ILLUSTRATIVE AI REPORT</span><h2>Garment inspection preview</h2><p className="feature-muted">Upload a clear garment photo in the live inspection workflow. This example demonstrates the type of report FreshFold can display; it is not a real AI analysis.</p><div className="inspection-preview"><img src="https://images.unsplash.com/photo-1598033129183-c4f50c736f10?auto=format&fit=crop&w=700&q=85" alt="White formal shirt example"/><div><h3>White formal shirt</h3><div className="detail-line"><span>Fabric estimate</span><strong>Cotton blend</strong></div><div className="detail-line"><span>Visible condition</span><strong>Generally good</strong></div><div className="detail-line"><span>Collar</span><strong>Possible discoloration</strong></div><div className="detail-line"><span>Suggested next step</span><strong>Shop inspection</strong></div></div></div><p className="feature-muted">Live AI processing is not enabled yet. Connect a secure server-side image-analysis service before presenting results as genuine.</p></section><aside className="feature-panel"><Camera size={25}/><h3>Inspection workflow</h3><p className="feature-muted">Customer photo → secure upload → AI analysis → shop review → final service recommendation.</p></aside></div>
+
+    if(role==='customer' && activeNav==='Payments') return <div className="feature-grid"><section className="feature-panel"><h2>Payments & receipts</h2><p className="feature-muted">Only verified transactions will appear here. The following is a non-payable example receipt.</p><DemoReceipt/></section></div>
+
+    if(role==='customer' && activeNav==='My orders') return <section className="feature-panel"><h2>Order history</h2><p className="feature-muted">Your actual orders will appear here after booking. The sample order is kept separate from your real account records.</p>{demoCustomer}</section>
+
+    if(role==='customer' && activeNav==='Find laundry') return <section className="feature-panel"><span className="demo-tag">SHOP DISCOVERY</span><h2>Find a laundry near you</h2><p className="feature-muted">Nearby shop results will load from approved, listed shop profiles when location and shop data are configured.</p><div className="shop-demo-card"><div className="shop-demo-image"><Store size={30}/></div><div><h3>Royal Garment Care</h3><p>Fictional sample shop · Patna, Bihar</p><span className="demo-tag">DEMO SHOP · NOT BOOKABLE</span></div></div><div className="notice notice-info">Google Maps and live shop discovery require your Maps API configuration and participating shop records.</div></section>
+
+    if(role==='customer' && activeNav==='Pickup & delivery') return <section className="feature-panel"><h2>Pickup & delivery</h2><p className="feature-muted">Manage collection and return addresses, preferred time slots and delivery progress.</p><div className="detail-line"><span>Sample collection</span><strong>Customer address · Demo only</strong></div><div className="detail-line"><span>Sample return</span><strong>Expected after 2 days</strong></div><div className="notice notice-info">Live scheduling and driver assignment will appear when pickup and delivery records are connected.</div></section>
+
+    if(role==='customer' && activeNav==='My addresses') return <section className="feature-panel"><h2>Saved addresses</h2><p className="feature-muted">Your pickup and delivery addresses will be saved to your account. No sample address is presented as a real address.</p><div className="notice notice-info">Address management requires the addresses table and its user-specific Row Level Security policies.</div></section>
+
+    if(role==='shop_owner' && activeNav==='Overview') return <div className="feature-grid"><section className="feature-panel"><span className="demo-tag">DEMO WORKSPACE · NOT REAL REVENUE</span><h2>Shop operations preview</h2><p className="feature-muted">Example shop workflow for Royal Garment Care, a fictional Patna business.</p><div className="demo-order-card"><div className="demo-card-top"><span className="demo-tag">SAMPLE ORDER FF-DEMO-001</span><span className="demo-status">Awaiting shop processing</span></div><h3>Achyuta · 1 formal shirt</h3><p>Premium dry cleaning · Sample return after 2 days · Sample value ₹180</p><div className="demo-timeline"><span className="done">Received</span><span className="current">Inspect</span><span>Clean</span><span>Quality check</span><span>Dispatch</span></div></div></section><aside className="feature-panel"><h2>Shop quick actions</h2>{['Incoming orders','Services & pricing','Pickup management','Quality inspection'].map(label=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}>{label}<ArrowRight size={15}/></button>)}</aside></div>
+
+    if(role==='delivery' && activeNav==='Overview') return <div className="feature-grid"><section className="feature-panel"><span className="demo-tag">DEMO ASSIGNMENT · NOT DISPATCHED</span><h2>Delivery workspace preview</h2><div className="demo-order-card"><div className="demo-order-heading"><div className="demo-garment-icon"><Truck size={24}/></div><div><h3>Sample garment return</h3><p>FF-DEMO-001 · Royal Garment Care, Patna (fictional)</p></div></div><div className="demo-order-grid"><div><small>Task</small><strong>Return delivery</strong></div><div><small>Customer</small><strong>Achyuta (demo)</strong></div><div><small>Schedule</small><strong>After 2 days</strong></div><div><small>Task status</small><strong>Example only</strong></div></div></div></section><aside className="feature-panel"><h2>Delivery actions</h2>{['New assignments','Pickup tasks','Delivery tasks','Navigation','Availability'].map(label=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}>{label}<ArrowRight size={15}/></button>)}</aside></div>
+
+    const copyByNav:Record<string,{title:string,description:string,steps:string[]}>={
+      'Services & pricing':{title:'Services & pricing',description:'Create and maintain the services offered by your laundry business.',steps:['Add garment categories and service descriptions','Set price per piece, kg, pair or set','Publish only services your shop can fulfil']},
+      'Incoming orders':{title:'Incoming orders',description:'Review customer requests and manage each garment through your shop.',steps:['Review customer and garment details','Accept or reject a genuine order','Update cleaning and quality-check status']},
+      'Pickup management':{title:'Pickup management',description:'Coordinate approved collections and handover records.',steps:['View assigned pickup requests','Confirm collection with timestamp','Update the order handover status']},
+      'Quality inspection':{title:'Quality inspection',description:'Record garment condition before and after cleaning.',steps:['Review customer-uploaded photographs','Record stains, damage and garment condition','Complete final quality checks']},
+      'Business profile':{title:'Business profile',description:'Maintain your shop identity and customer-facing information.',steps:['Business name, address and contact','Shop images, hours and service area','Verification and listing status']},
+      'New assignments':{title:'New assignments',description:'View delivery work assigned to your authenticated account.',steps:['Review pickup and return tasks','Accept only available assignments','Follow the permitted route and status workflow']},
+      'Pickup tasks':{title:'Pickup tasks',description:'Manage garment collections assigned to you.',steps:['Confirm arrival','Record collection','Update handover status']},
+      'Delivery tasks':{title:'Delivery tasks',description:'Manage completed garments ready for customer return.',steps:['Review delivery details','Confirm handover securely','Mark delivery complete']},
+      'Navigation':{title:'Navigation',description:'Route guidance will be connected through Google Maps Platform.',steps:['Open an assigned destination','View route and estimated travel time','Share status updates with the order']},
+      'Earnings':{title:'Earnings',description:'Only verified completed work and approved payouts belong here.',steps:['View completed delivery records','Review earnings calculation','Track payout status']},
+      'Availability':{title:'Availability',description:'Manage whether you can receive new delivery assignments.',steps:['Set available or unavailable','Review active tasks before going offline','Keep profile and vehicle details current']},
+      'Shop verification':{title:'Shop verification',description:'Track the review status of your shop application.',steps:['Complete business information','Submit required verification details','Wait for administrator approval']},
+      'Employees':{title:'Employees',description:'Manage authorized staff members for your shop.',steps:['Invite team members securely','Assign limited operational permissions','Review active staff access']},
+      'Revenue & reports':{title:'Revenue & reports',description:'Business reporting will use verified orders and payments only.',steps:['Review completed orders','Reconcile verified payments','Export operational reports']},
+      'Customers':{title:'Customers',description:'Customer records are accessible only according to platform permissions.',steps:['Find customer-linked orders','Review permitted contact information','Resolve service questions']},
+      'All orders':{title:'All orders',description:'Platform-wide order oversight for authorized administrators.',steps:['Search order references','Review order status history','Investigate exceptions']},
+      'Payments & refunds':{title:'Payments & refunds',description:'Review payment confirmations and refund requests.',steps:['Verify gateway events','Review refund eligibility','Record authorized resolutions']},
+      'Complaints':{title:'Complaints',description:'Track service concerns and resolutions.',steps:['Review reported issue','Assign responsible team','Record resolution']},
+      'Audit & security':{title:'Audit & security',description:'Review security and operational events.',steps:['Inspect access events','Review role changes','Monitor sensitive operations']},
+      'Platform settings':{title:'Platform settings',description:'Manage platform configuration with appropriate administrative access.',steps:['Review platform configuration','Maintain support information','Keep integrations and policies secure']}
+    }
+    const page=copyByNav[activeNav]||{title:activeNav,description:'This workspace is ready for its dedicated data and actions.',steps:['Connect the relevant Supabase records','Apply role-specific access policies','Enable the corresponding workflow actions']}
+    return <div className="feature-grid"><section className="feature-panel"><div className="feature-heading"><div><span className="panel-icon"><SelectedIcon size={18}/></span><div><h2>{page.title}</h2><p>{page.description}</p></div></div></div><div className="workflow-list">{page.steps.map((step,i)=><div className="workflow-step" key={step}><span>{i+1}</span><p>{step}</p></div>)}</div><div className="notice notice-info">This section now has its own dedicated layout and workflow guide. Live actions require the matching database records, policies and service integration; no fake transactions are created.</div></section><aside className="feature-panel"><span className="demo-tag">SAMPLE EXPERIENCE</span><h3>Achyuta demonstration</h3><p className="feature-muted">A permanent read-only sample helps every account understand how FreshFold works. Sample records never become real assignments, revenue or payments.</p><button className="quick-link" onClick={()=>setActiveNav('Overview')}>View workspace overview <ArrowRight size={15}/></button></aside></div>
+  }
+
   return <main className="dashboard-shell">
     <aside className={`sidebar ${menuOpen?'sidebar-open':''}`}>
       <div className="sidebar-brand"><Brand/><button className="icon-button mobile-only" onClick={()=>setMenuOpen(false)}><ArrowLeft/></button></div>
@@ -358,30 +482,21 @@ function Dashboard({ role, email, activeNav, setActiveNav, menuOpen, setMenuOpen
       <div className="sidebar-bottom"><div className="help-card"><Sparkles size={17}/><strong>Need a hand?</strong><small>FreshFold support is here to help.</small></div><button className="logout-button" onClick={onSignOut}><LogOut size={17}/>Sign out</button></div>
     </aside>
     <section className="dashboard-main">
-      <header className="dashboard-topbar"><button className="icon-button mobile-only" onClick={()=>setMenuOpen(!menuOpen)}><Menu/></button><div className="breadcrumb">Workspace <ChevronRight size={14}/><strong>{activeNav}</strong></div><div className="top-actions"><button className="icon-button" aria-label="Notifications"><Bell/></button><div className="user-chip"><span>{(profileName||email||'F').slice(0,1).toUpperCase()}</span><div><strong>{profileName||roleTitle}</strong><small>{email||'Signed-in account'}</small></div></div></div></header>
+      <header className="dashboard-topbar"><button className="icon-button mobile-only" onClick={()=>setMenuOpen(!menuOpen)}><Menu/></button><div className="breadcrumb">Workspace <ChevronRight size={14}/><strong>{activeNav}</strong></div><div className="top-actions"><button className="icon-button" aria-label="Notifications"><Bell/></button><div className="profile-menu-wrap"><button className="user-chip profile-trigger" onClick={()=>setProfileMenu(!profileMenu)} aria-expanded={profileMenu}><span>{avatarUrl?<img src={avatarUrl} alt=""/>:(profileName||email||'F').slice(0,1).toUpperCase()}</span><div><strong>{profileName||roleTitle}</strong><small>{email||'Signed-in account'}</small></div><ChevronRight size={13}/></button>{profileMenu&&<div className="profile-dropdown"><button onClick={()=>{setActiveNav(role==='delivery'?'Profile':'Profile & settings');setProfileMenu(false)}}><UserRound size={15}/> Edit profile</button><button onClick={()=>{setProfileMenu(false);onSignOut()}}><LogOut size={15}/> Sign out</button></div>}</div></div></header>
       <div className="dashboard-content">
         <div className="dashboard-welcome"><div><div className="eyebrow"><span/> {roleTitle.toUpperCase()} WORKSPACE</div><h1>{activeNav==='Overview'?'Good to have you here.':activeNav}</h1><p>Manage your FreshFold activity from one place.</p></div><div className="date-chip"><Clock3 size={15}/> Live workspace</div></div>
-        {!isSupabaseConfigured && <div className="notice notice-info"><AlertCircle size={18}/><span>Supabase is not configured. Connect the backend to load and save real account data.</span></div>}
-        {role==='admin' && (activeNav==='Shop approvals' || activeNav==='Delivery approvals') && <AdminApplications requestedRole={activeNav==='Shop approvals'?'shop_owner':'delivery'} />}
-        <div className="stat-grid">
-          {(role==='customer'?[['Active orders','—','Orders in progress'],['Completed orders','—','Your service history'],['Saved addresses','—','Pickup locations'],['Payments','—','Secure transactions']]:
-            role==='shop_owner'?[['New orders','—','Awaiting review'],['In progress','—','Active garments'],['Completed','—','Finished orders'],['Revenue','—','Verified transactions']]:
-            role==='delivery'?[['New tasks','—','Available assignments'],['Active pickups','—','Assigned collections'],['Deliveries','—','Assigned drop-offs'],['Earnings','—','Recorded payouts']]:
-            [['Customers','—','Registered accounts'],['Shop applications','—','Awaiting verification'],['Delivery partners','—','Partner applications'],['Orders','—','Platform-wide activity']]
-          ).map(([title,value,sub])=><div className="stat-card" key={title}><span>{title}</span><strong>{value}</strong><small>{sub}</small></div>)}
-        </div>
-        <div className="content-grid">
-          <div className="panel-card main-panel"><div className="panel-title"><div><span className="panel-icon"><SelectedIcon size={18}/></span><h2>{activeNav}</h2></div><span className="status-label">CONNECTED UI</span></div>
-            <div className="empty-state"><div className="empty-icon"><SelectedIcon size={25}/></div><h3>{activeNav==='Overview'?'Your workspace is ready':'This workspace section is ready to configure'}</h3><p>Live records will appear here after the relevant Supabase tables, policies and service integrations are configured. This starter does not invent orders, shops, payments or assignments.</p></div>
-          </div>
-          <div className="panel-card side-panel"><div className="panel-title"><h2>Quick access</h2></div>
-            {(role==='customer'?['Find a laundry','Place an order','Track an order']:role==='shop_owner'?['Manage services','Review incoming orders','Update shop status']:role==='delivery'?['View assignments','Update availability','Open navigation']:['Review shop applications','Review delivery applications','View audit log']).map((item,i)=><button className="quick-link" key={item} onClick={()=>setActiveNav(nav[Math.min(i+1,nav.length-1)].label)}><span>{item}</span><ArrowRight size={15}/></button>)}
-          </div>
-        </div>
-        <div className="dashboard-footnote"><LockKeyhole size={14}/> Your access is controlled by your authenticated account and database permissions.</div>
+        {!isSupabaseConfigured&&<div className="notice notice-info"><AlertCircle size={18}/><span>Supabase is not configured. The demonstration experience is available, but real accounts and transactions require your Supabase environment settings.</span></div>}
+        {role==='admin'&&(activeNav==='Shop approvals'||activeNav==='Delivery approvals')&&<AdminApplications requestedRole={activeNav==='Shop approvals'?'shop_owner':'delivery'}/>}
+        <div className="stat-grid">{(role==='customer'?[['Active orders','1','Includes sample preview'],['Completed orders','0','Real account records'],['Saved addresses','0','Add your locations'],['Payments','—','Verified payments only']]:role==='shop_owner'?[['New orders','1 demo','Not a real order'],['In progress','1 demo','Sample garments'],['Completed','0','Real shop records'],['Revenue','₹0','No demo revenue']]:role==='delivery'?[['New tasks','1 demo','Not a real assignment'],['Active pickups','0','Real assignments'],['Deliveries','1 demo','Sample only'],['Earnings','₹0','Verified payouts only']]:[['Customers','—','Live records'],['Shop applications','—','Awaiting verification'],['Delivery partners','—','Partner applications'],['Orders','1 demo','Sample only']]).map(([title,value,sub])=><div className="stat-card" key={title}><span>{title}</span><strong>{value}</strong><small>{sub}</small></div>)}</div>
+        {renderPage()}
+        <div className="dashboard-footnote"><LockKeyhole size={14}/> Demo examples are clearly labelled and are never treated as real orders, payments, revenue or assignments.</div>
       </div>
     </section>
   </main>
+}
+
+function DemoReceipt(){
+  return <section className="feature-panel receipt-panel"><div className="receipt-top"><div><span className="receipt-brand">freshfold</span><small>GARMENT CARE & DRY CLEANING</small></div><span className="demo-tag">DEMO RECEIPT · NOT PAYABLE</span></div><div className="receipt-meta"><span>Order FF-DEMO-001</span><span>Customer: Achyuta</span><span>Shop: Royal Garment Care (fictional)</span></div><div className="receipt-row"><span>Formal shirt dry cleaning</span><strong>₹120</strong></div><div className="receipt-row"><span>Sample pickup charge</span><strong>₹30</strong></div><div className="receipt-row"><span>Sample delivery charge</span><strong>₹30</strong></div><div className="receipt-total"><span>Sample total</span><strong>₹180</strong></div><div className="receipt-bottom"><div><strong>Sample payment: UNPAID</strong><small>Expected garment return: after 2 days</small></div><div className="qr-placeholder"><div className="fake-qr"><i/><i/><i/><i/><i/><i/><i/><i/><i/></div><small>NOT A PAYMENT QR</small></div></div></section>
 }
 
 export default App
