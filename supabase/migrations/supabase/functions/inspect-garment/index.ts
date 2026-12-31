@@ -1,248 +1,374 @@
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+-- ============================================================
+-- FRESHFOLD: COMPLETE GARMENT PHOTO INSPECTION DATABASE SETUP
+-- Edge Function: inspect-garment
+-- Database table: garment_inspections
+-- No AI image analysis.
+-- ============================================================
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+-- 1. Add view_side to clothing_photos.
 
-const jsonResponse = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      ...corsHeaders,
-      "Content-Type": "application/json",
-    },
-  });
+ALTER TABLE public.clothing_photos
+ADD COLUMN IF NOT EXISTS view_side TEXT;
 
-Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
-
-  if (req.method !== "POST") {
-    return jsonResponse({ error: "Method not allowed." }, 405);
-  }
-
-  try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-
-    if (!supabaseUrl || !anonKey || !serviceRoleKey) {
-      throw new Error("Supabase server configuration is incomplete.");
-    }
-
-    const authorization = req.headers.get("Authorization");
-
-    if (!authorization?.startsWith("Bearer ")) {
-      return jsonResponse({ error: "Authentication required." }, 401);
-    }
-
-    // Verify the signed-in user using their access token.
-    const userClient = createClient(supabaseUrl, anonKey, {
-      global: {
-        headers: { Authorization: authorization },
-      },
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    });
-
-    const {
-      data: { user },
-      error: authError,
-    } = await userClient.auth.getUser();
-
-    if (authError || !user) {
-      return jsonResponse({ error: "Invalid or expired session." }, 401);
-    }
-
-    // Server-only client. Never expose this key to the frontend.
-    const admin = createClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    });
-
-    const body = await req.json();
-    const orderId = body.order_id;
-    const afterImage = body.after_image;
-
-    if (
-      typeof orderId !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(orderId)
-    ) {
-      return jsonResponse({ error: "A valid order_id is required." }, 400);
-    }
-
-    if (
-      typeof afterImage !== "string" ||
-      afterImage.length > 1024 ||
-      !afterImage.startsWith(`orders/${orderId}/after/`)
-    ) {
-      return jsonResponse({ error: "Invalid after-cleaning photo path." }, 400);
-    }
-
-    // Confirm that the order exists.
-    const { data: order, error: orderError } = await admin
-      .from("orders")
-      .select("id, customer_id, shop_id")
-      .eq("id", orderId)
-      .maybeSingle();
-
-    if (orderError) throw orderError;
-
-    if (!order) {
-      return jsonResponse({ error: "Order not found." }, 404);
-    }
-
-    // Only the owner of the relevant shop or an administrator can submit
-    // the after-cleaning inspection.
-    const { data: shop, error: shopError } = await admin
-      .from("shop_profiles")
-      .select("id, owner_id")
-      .eq("id", order.shop_id)
-      .maybeSingle();
-
-    if (shopError) throw shopError;
-
-    let authorized = shop?.owner_id === user.id;
-
-    if (!authorized) {
-      const { data: profile, error: profileError } = await admin
-        .from("profiles")
-        .select("role")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      if (profileError) throw profileError;
-
-      authorized = profile?.role === "admin";
-    }
-
-    if (!authorized) {
-      return jsonResponse(
-        { error: "You are not authorized to inspect this order." },
-        403,
-      );
-    }
-
-    // Confirm that the after-cleaning photo was actually uploaded
-    // and registered against this order by an authorized uploader.
-    const { data: afterPhoto, error: afterError } = await admin
-      .from("clothing_photos")
-      .select("storage_path, photo_stage, uploaded_by")
-      .eq("order_id", orderId)
-      .eq("storage_path", afterImage)
-      .eq("photo_stage", "after")
-      .maybeSingle();
-
-    if (afterError) throw afterError;
-
-    if (
-      !afterPhoto ||
-      (afterPhoto.uploaded_by !== user.id && shop?.owner_id !== user.id)
-    ) {
-      return jsonResponse(
-        { error: "The after-cleaning photo could not be verified." },
-        403,
-      );
-    }
-
-    // Check that the uploaded image exists in the private bucket.
-    const { data: storedPhoto, error: storageError } = await admin.storage
-      .from("garment-inspections")
-      .createSignedUrl(afterImage, 60);
-
-    if (storageError || !storedPhoto?.signedUrl) {
-      return jsonResponse(
-        { error: "The after-cleaning photo is not available in private storage." },
-        400,
-      );
-    }
-
-    // Find the latest customer before-cleaning photo, if available.
-    const { data: beforePhotos, error: beforeError } = await admin
-      .from("clothing_photos")
-      .select("storage_path")
-      .eq("order_id", orderId)
-      .eq("photo_stage", "before")
-      .order("created_at", { ascending: false })
-      .limit(1);
-
-    if (beforeError) throw beforeError;
-
-    const beforeImage = beforePhotos?.[0]?.storage_path ?? null;
-
-    // Reuse the latest inspection record if one exists.
-    const { data: existing, error: existingError } = await admin
-      .from("ai_inspections")
-      .select("id")
-      .eq("order_id", orderId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (existingError) throw existingError;
-
-    const inspectionData = {
-      order_id: orderId,
-      before_image: beforeImage,
-      after_image: afterImage,
-      ai_status: "awaiting_customer",
-      customer_decision: "pending",
-      reclean_status: null,
-      ai_explanation: null,
-    };
-
-    let inspectionId: string;
-
-    if (existing) {
-      const { data, error } = await admin
-        .from("ai_inspections")
-        .update(inspectionData)
-        .eq("id", existing.id)
-        .select("id")
-        .single();
-
-      if (error) throw error;
-      inspectionId = data.id;
-    } else {
-      const { data, error } = await admin
-        .from("ai_inspections")
-        .insert(inspectionData)
-        .select("id")
-        .single();
-
-      if (error) throw error;
-      inspectionId = data.id;
-    }
-
-    return jsonResponse({
-      success: true,
-      message: "Garment inspection submitted successfully.",
-      inspection_id: inspectionId,
-      order_id: orderId,
-      before_image: beforeImage,
-      after_image: afterImage,
-      status: "awaiting_customer",
-      human_review_required: true,
-    });
-  } catch (error) {
-    console.error("inspect-garment error:", error);
-
-    return jsonResponse(
-      {
-        error: error instanceof Error
-          ? error.message
-          : "Garment inspection failed.",
-      },
-      500,
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conrelid = 'public.clothing_photos'::regclass
+      AND conname = 'clothing_photos_view_side_check'
+  ) THEN
+    ALTER TABLE public.clothing_photos
+    ADD CONSTRAINT clothing_photos_view_side_check
+    CHECK (
+      view_side IS NULL
+      OR view_side IN ('front', 'back', 'detail')
     );
-  }
-});
+  END IF;
+END $$;
+
+
+-- 2. Create garment_inspections table.
+
+CREATE TABLE IF NOT EXISTS public.garment_inspections (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+
+  order_id UUID NOT NULL
+    REFERENCES public.orders(id) ON DELETE CASCADE,
+
+  before_image TEXT,
+  after_image TEXT,
+
+  inspection_status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (
+      inspection_status IN (
+        'pending',
+        'awaiting_customer',
+        'approved',
+        'reclean_requested'
+      )
+    ),
+
+  customer_decision TEXT NOT NULL DEFAULT 'pending'
+    CHECK (
+      customer_decision IN (
+        'pending',
+        'approved',
+        'reclean_requested'
+      )
+    ),
+
+  reclean_status TEXT,
+
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS garment_inspections_order_id_idx
+ON public.garment_inspections(order_id);
+
+ALTER TABLE public.garment_inspections
+ENABLE ROW LEVEL SECURITY;
+
+
+-- 3. Configure clothing photo upload permissions.
+
+DROP POLICY IF EXISTS "photos uploader participant"
+ON public.clothing_photos;
+
+DROP POLICY IF EXISTS "photos role stage upload"
+ON public.clothing_photos;
+
+DROP POLICY IF EXISTS "FreshFold photo stage upload"
+ON public.clothing_photos;
+
+CREATE POLICY "FreshFold photo stage upload"
+ON public.clothing_photos
+FOR INSERT
+TO authenticated
+WITH CHECK (
+  uploaded_by = auth.uid()
+  AND EXISTS (
+    SELECT 1
+    FROM public.orders o
+    WHERE o.id = order_id
+    AND (
+      (
+        photo_stage = 'before'
+        AND o.customer_id = auth.uid()
+      )
+      OR
+      (
+        photo_stage = 'after'
+        AND EXISTS (
+          SELECT 1
+          FROM public.shop_profiles s
+          WHERE s.id = o.shop_id
+          AND s.owner_id = auth.uid()
+        )
+      )
+      OR public.is_admin()
+    )
+  )
+);
+
+
+-- 4. Inspection SELECT policy.
+
+DROP POLICY IF EXISTS
+"Garment inspection visible participants"
+ON public.garment_inspections;
+
+CREATE POLICY "Garment inspection visible participants"
+ON public.garment_inspections
+FOR SELECT
+TO authenticated
+USING (
+  EXISTS (
+    SELECT 1
+    FROM public.orders o
+    WHERE o.id = order_id
+    AND (
+      o.customer_id = auth.uid()
+      OR public.is_admin()
+      OR EXISTS (
+        SELECT 1
+        FROM public.shop_profiles s
+        WHERE s.id = o.shop_id
+        AND s.owner_id = auth.uid()
+      )
+    )
+  )
+);
+
+
+-- 5. Inspection INSERT policy.
+
+DROP POLICY IF EXISTS
+"Shop creates garment inspection"
+ON public.garment_inspections;
+
+CREATE POLICY "Shop creates garment inspection"
+ON public.garment_inspections
+FOR INSERT
+TO authenticated
+WITH CHECK (
+  public.is_admin()
+  OR EXISTS (
+    SELECT 1
+    FROM public.orders o
+    JOIN public.shop_profiles s ON s.id = o.shop_id
+    WHERE o.id = order_id
+    AND s.owner_id = auth.uid()
+  )
+);
+
+
+-- 6. Inspection UPDATE policy.
+
+DROP POLICY IF EXISTS
+"Participants update garment inspection"
+ON public.garment_inspections;
+
+CREATE POLICY "Participants update garment inspection"
+ON public.garment_inspections
+FOR UPDATE
+TO authenticated
+USING (
+  EXISTS (
+    SELECT 1
+    FROM public.orders o
+    WHERE o.id = order_id
+    AND (
+      o.customer_id = auth.uid()
+      OR public.is_admin()
+      OR EXISTS (
+        SELECT 1
+        FROM public.shop_profiles s
+        WHERE s.id = o.shop_id
+        AND s.owner_id = auth.uid()
+      )
+    )
+  )
+)
+WITH CHECK (
+  EXISTS (
+    SELECT 1
+    FROM public.orders o
+    WHERE o.id = order_id
+    AND (
+      o.customer_id = auth.uid()
+      OR public.is_admin()
+      OR EXISTS (
+        SELECT 1
+        FROM public.shop_profiles s
+        WHERE s.id = o.shop_id
+        AND s.owner_id = auth.uid()
+      )
+    )
+  )
+);
+
+
+-- 7. Create private storage bucket.
+
+INSERT INTO storage.buckets (
+  id,
+  name,
+  public,
+  file_size_limit,
+  allowed_mime_types
+)
+VALUES (
+  'garment-inspections',
+  'garment-inspections',
+  false,
+  12582912,
+  ARRAY[
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+  ]
+)
+ON CONFLICT (id)
+DO UPDATE SET
+  public = false,
+  file_size_limit = 12582912,
+  allowed_mime_types = ARRAY[
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+  ];
+
+
+-- 8. Customer before-photo upload policy.
+
+DROP POLICY IF EXISTS
+"FreshFold customer before photo upload"
+ON storage.objects;
+
+CREATE POLICY "FreshFold customer before photo upload"
+ON storage.objects
+FOR INSERT
+TO authenticated
+WITH CHECK (
+  bucket_id = 'garment-inspections'
+  AND split_part(name, '/', 1) = 'orders'
+  AND split_part(name, '/', 3) = 'before'
+  AND split_part(name, '/', 4) IN ('front', 'back', 'detail')
+  AND split_part(name, '/', 5) <> ''
+  AND EXISTS (
+    SELECT 1
+    FROM public.orders o
+    WHERE o.id::text = split_part(name, '/', 2)
+    AND o.customer_id = auth.uid()
+  )
+);
+
+
+-- 9. Shop after-photo upload policy.
+
+DROP POLICY IF EXISTS
+"FreshFold shop after photo upload"
+ON storage.objects;
+
+CREATE POLICY "FreshFold shop after photo upload"
+ON storage.objects
+FOR INSERT
+TO authenticated
+WITH CHECK (
+  bucket_id = 'garment-inspections'
+  AND split_part(name, '/', 1) = 'orders'
+  AND split_part(name, '/', 3) = 'after'
+  AND split_part(name, '/', 4) IN ('front', 'back', 'detail')
+  AND split_part(name, '/', 5) <> ''
+  AND EXISTS (
+    SELECT 1
+    FROM public.orders o
+    JOIN public.shop_profiles s ON s.id = o.shop_id
+    WHERE o.id::text = split_part(name, '/', 2)
+    AND s.owner_id = auth.uid()
+  )
+);
+
+
+-- 10. Participants can view garment photos.
+
+DROP POLICY IF EXISTS
+"FreshFold participants view garment photos"
+ON storage.objects;
+
+CREATE POLICY "FreshFold participants view garment photos"
+ON storage.objects
+FOR SELECT
+TO authenticated
+USING (
+  bucket_id = 'garment-inspections'
+  AND split_part(name, '/', 1) = 'orders'
+  AND split_part(name, '/', 3) IN ('before', 'after')
+  AND split_part(name, '/', 4) IN ('front', 'back', 'detail')
+  AND split_part(name, '/', 5) <> ''
+  AND EXISTS (
+    SELECT 1
+    FROM public.orders o
+    WHERE o.id::text = split_part(name, '/', 2)
+    AND (
+      o.customer_id = auth.uid()
+      OR public.is_admin()
+      OR EXISTS (
+        SELECT 1
+        FROM public.shop_profiles s
+        WHERE s.id = o.shop_id
+        AND s.owner_id = auth.uid()
+      )
+    )
+  )
+);
+
+
+-- ============================================================
+-- REQUIRED APPLICATION CODE CONNECTION
+-- ============================================================
+--
+-- EDGE FUNCTION FILE:
+-- supabase/functions/inspect-garment/index.ts
+--
+-- The Edge Function must use:
+--
+-- supabase.from('garment_inspections')
+--
+-- It must save:
+--
+-- inspection_status: 'awaiting_customer'
+-- customer_decision: 'pending'
+-- reclean_status: null
+--
+-- REACT FILE:
+-- src/components/InspectionWorkspace.tsx
+--
+-- Replace every:
+--
+-- .from('ai_inspections')
+--
+-- With:
+--
+-- .from('garment_inspections')
+--
+-- Replace old ai_status references with inspection_status.
+--
+-- Invoke the Edge Function using:
+--
+-- supabase.functions.invoke('inspect-garment', {
+--   body: {
+--     order_id: selectedOrder,
+--     after_image: path
+--   }
+-- })
+--
+-- IMPORTANT:
+-- These application instructions are comments, not executable SQL.
+-- The Edge Function and React file must be updated separately.
+--
+-- ============================================================
+-- END OF FRESHFOLD GARMENT INSPECTION DATABASE SETUP
+-- ============================================================
