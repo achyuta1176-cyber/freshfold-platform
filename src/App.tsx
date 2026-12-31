@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import {
-  ArrowRight, ArrowLeft, Shirt, Store, Truck, ShieldCheck, MapPin, Sparkles,
+  ArrowRight, ArrowLeft, Shirt, Store, Truck, ShieldCheck, MapPin, Sparkles, RefreshCw,
   Clock3, PackageCheck, Search, Menu, Bell, Settings, LogOut, ChevronRight,
   WashingMachine, CreditCard, ClipboardList, Users, Camera, Globe2, CheckCircle2,
   AlertCircle, LockKeyhole, Map, UserRound, Languages
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import InspectionWorkspace from './components/InspectionWorkspace'
 import type { Role, Screen, Language } from './lib/types'
 import { roleLabels, roleDescriptions } from './lib/types'
-import InspectionWorkspace from './components/InspectionWorkspace'
 
 const roleIcons = { customer: UserRound, shop_owner: Store, delivery: Truck, admin: ShieldCheck }
 const roleImages: Record<Role, string> = {
@@ -191,7 +191,10 @@ function App() {
 }
 
 function Brand({ light = false }: { light?: boolean }) {
-  return <div className={`brand ${light ? 'brand-light' : ''}`}><span className="brand-mark"><WashingMachine size={19}/></span><span>fresh<span>fold</span></span></div>
+  return <div className={`brand freshfold-brand ${light ? 'brand-light' : ''}`} aria-label="FreshFold">
+    <span className="brand-bulbs" aria-hidden="true">{Array.from({length:7},(_,i)=><i key={i}><b/></i>)}</span>
+    <span className="brand-mark"><WashingMachine size={19}/></span><span className="brand-word">fresh<span>fold</span></span>
+  </div>
 }
 
 function Welcome({ onStart, t }: { onStart: () => void, t: typeof copy.en }) {
@@ -304,7 +307,7 @@ function PendingApplication({ role, status, email, onSignOut }: { role: Role; st
 }
 
 const navByRole: Record<Role, {label:string, icon:any}[]> = {
-  customer: [{label:'Overview',icon:ClipboardList},{label:'Find laundry',icon:Search},{label:'Dry cleaning',icon:Shirt},{label:'My orders',icon:PackageCheck},{label:'Pickup & delivery',icon:Truck},{label:'Payments',icon:CreditCard},{label:'AI clothing inspection',icon:Camera},{label:'My addresses',icon:MapPin},{label:'Profile & settings',icon:Settings}],
+  customer: [{label:'Overview',icon:ClipboardList},{label:'Find laundry',icon:Search},{label:'Dry cleaning',icon:Shirt},{label:'My orders',icon:PackageCheck},{label:'Pickup & delivery',icon:Truck},{label:'Payments',icon:CreditCard},{label:'Garment inspection',icon:Camera},{label:'My addresses',icon:MapPin},{label:'Profile & settings',icon:Settings}],
   shop_owner: [{label:'Overview',icon:ClipboardList},{label:'Business profile',icon:Store},{label:'Shop verification',icon:ShieldCheck},{label:'Services & pricing',icon:WashingMachine},{label:'Incoming orders',icon:PackageCheck},{label:'Pickup management',icon:Truck},{label:'Quality inspection',icon:Camera},{label:'Employees',icon:Users},{label:'Revenue & reports',icon:CreditCard},{label:'Profile & settings',icon:Settings}],
   delivery: [{label:'Overview',icon:ClipboardList},{label:'New assignments',icon:PackageCheck},{label:'Pickup tasks',icon:Truck},{label:'Delivery tasks',icon:MapPin},{label:'Navigation',icon:Map},{label:'Earnings',icon:CreditCard},{label:'Availability',icon:Clock3},{label:'Profile',icon:UserRound}],
   admin: [{label:'Overview',icon:ClipboardList},{label:'Shop approvals',icon:Store},{label:'Delivery approvals',icon:Truck},{label:'Customers',icon:Users},{label:'All orders',icon:PackageCheck},{label:'Payments & refunds',icon:CreditCard},{label:'Complaints',icon:AlertCircle},{label:'Audit & security',icon:ShieldCheck},{label:'Platform settings',icon:Settings},{label:'Profile & settings',icon:UserRound}]
@@ -353,6 +356,25 @@ function Dashboard({ role, email, activeNav, setActiveNav, menuOpen, setMenuOpen
   const [profileMessage,setProfileMessage]=useState('')
   const [profileMenu,setProfileMenu]=useState(false)
   const [demoExpanded,setDemoExpanded]=useState(true)
+  const [notificationOpen,setNotificationOpen]=useState(false)
+  const [notifications,setNotifications]=useState<Array<{id:string,title:string,body:string,read_at:string|null,created_at:string}>>([])
+  const [notificationError,setNotificationError]=useState('')
+  const [notificationBusy,setNotificationBusy]=useState(false)
+
+  const loadNotifications=async()=>{
+    if(!supabase){setNotificationError('Connect Supabase to load notifications.');return}
+    setNotificationBusy(true);setNotificationError('')
+    const {data,error}=await supabase.from('notifications').select('id,title,body,read_at,created_at').order('created_at',{ascending:false}).limit(20)
+    if(error)setNotificationError(error.message);else setNotifications(data??[])
+    setNotificationBusy(false)
+  }
+  const markNotificationRead=async(id:string)=>{
+    if(!supabase)return
+    const {error}=await supabase.from('notifications').update({read_at:new Date().toISOString()}).eq('id',id)
+    if(error){setNotificationError(error.message);return}
+    setNotifications(rows=>rows.map(row=>row.id===id?{...row,read_at:new Date().toISOString()}:row))
+  }
+  const unreadCount=notifications.filter(item=>!item.read_at).length
   const nav = navByRole[role]
   const selected = nav.find(n=>n.label===activeNav) ?? nav[0]
   const SelectedIcon = selected.icon
@@ -413,7 +435,7 @@ function Dashboard({ role, email, activeNav, setActiveNav, menuOpen, setMenuOpen
     <div className="demo-card-top"><span className="demo-tag">DEMO DATA · NOT A REAL ORDER</span><span className="demo-status">Cleaning in progress</span></div>
     <div className="demo-order-heading"><div className="demo-garment-icon"><Shirt size={25}/></div><div><h3>Achyuta's garment care</h3><p>Order FF-DEMO-001 · Royal Garment Care, Patna (fictional shop)</p></div></div>
     <div className="demo-order-grid"><div><small>Garment</small><strong>1 formal shirt</strong></div><div><small>Service</small><strong>Premium dry cleaning</strong></div><div><small>Sample total</small><strong>₹180</strong></div><div><small>Expected return</small><strong>After 2 days</strong></div></div>
-    <div className="demo-timeline"><span className="done">Order placed</span><span className="done">Received by shop</span><span className="current">AI inspection</span><span>Cleaning</span><span>Ready for delivery</span></div>
+    <div className="demo-timeline"><span className="done">Order placed</span><span className="done">Received by shop</span><span className="current">Garment review</span><span>Cleaning</span><span>Ready for delivery</span></div>
   </div>
 
   const renderPage=()=>{
@@ -429,27 +451,24 @@ function Dashboard({ role, email, activeNav, setActiveNav, menuOpen, setMenuOpen
       <aside className="feature-panel"><span className="demo-tag">ACCOUNT SECURITY</span><h3>Account information</h3><p className="feature-muted">Your account role is <strong>{roleTitle}</strong>. Access to orders and business data is controlled by your signed-in identity and Supabase policies.</p><div className="detail-line"><span>Account email</span><strong>{email||'Not available'}</strong></div><div className="detail-line"><span>Account type</span><strong>{roleTitle}</strong></div><div className="detail-line"><span>Authentication</span><strong>{isSupabaseConfigured?'Supabase Auth':'Not configured'}</strong></div></aside>
     </div>
 
-    if(role==='customer' && activeNav==='Overview') return <><div className="feature-grid"><section className="feature-panel"><div className="feature-heading"><div><span className="panel-icon"><ClipboardList size={18}/></span><div><h2>Your FreshFold overview</h2><p>Your services and recent garment-care activity.</p></div></div><span className="demo-tag">SAMPLE PREVIEW</span></div>{demoCustomer}</section><aside className="feature-panel quick-panel"><h2>Quick access</h2>{['Find laundry','Dry cleaning','My orders','AI clothing inspection'].map((label,i)=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}><span>{label}</span><ArrowRight size={15}/></button>)}</aside></div><DemoReceipt/></>
+    if(role==='customer' && activeNav==='Overview') return <><div className="feature-grid"><section className="feature-panel"><div className="feature-heading"><div><span className="panel-icon"><ClipboardList size={18}/></span><div><h2>Your FreshFold overview</h2><p>Your services and recent garment-care activity.</p></div></div><span className="demo-tag">SAMPLE PREVIEW</span></div>{demoCustomer}</section><aside className="feature-panel overview-visual"><img src="/assets/freshfold-laundry-team.webp" alt="FreshFold laundry team working together"/><div className="overview-visual-caption"><span className="demo-tag">FRESHFOLD CARE TEAM</span><h2>Every garment, thoughtfully cared for.</h2><p>From careful inspection to a fresh delivery.</p></div><div className="overview-quick-actions">{['Find laundry','My orders','Garment inspection'].map(label=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}><span>{label}</span><ArrowRight size={15}/></button>)}</div></aside></div><DemoReceipt/></>
 
     if(role==='customer' && activeNav==='Dry cleaning') return <><section className="feature-panel service-hero"><div><span className="demo-tag">GARMENT CARE COLLECTION</span><h2>Thoughtful care for every fabric.</h2><p>Choose a garment category to explore the dry-cleaning service. Prices shown below are illustrative and must be confirmed by a participating shop.</p></div><img src="https://images.unsplash.com/photo-1598033129183-c4f50c736f10?auto=format&fit=crop&w=900&q=85" alt="Garments on hangers"/></section><div className="garment-grid">{[{name:'Formal shirts',price:'From ₹120 / piece',img:'https://images.unsplash.com/photo-1598033129183-c4f50c736f10?auto=format&fit=crop&w=500&q=80'},{name:'Sarees',price:'Shop quotation required',img:'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=500&q=80'},{name:'Suits & blazers',price:'Shop quotation required',img:'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=500&q=80'},{name:'Dresses & delicate wear',price:'Shop quotation required',img:'https://images.unsplash.com/photo-1539008835657-9e8e9680c956?auto=format&fit=crop&w=500&q=80'}].map(item=><article className="garment-card" key={item.name}><img src={item.img} alt={item.name}/><div><h3>{item.name}</h3><p>{item.price}</p><button className="text-action" onClick={()=>setActiveNav('Find laundry')}>Find a shop <ArrowRight size={14}/></button></div></article>)}</div></>
 
-    if(role==='customer' && activeNav==='AI clothing inspection') return <InspectionWorkspace role={role}/>
-
-    if(role==='shop_owner' && activeNav==='Quality inspection') return <InspectionWorkspace role={role}/>
-
-    if(role==='customer' && activeNav==='Payments') return <div className="feature-grid"><section className="feature-panel"><h2>Payments & receipts</h2><p className="feature-muted">Only verified transactions will appear here. The following is a non-payable example receipt.</p><DemoReceipt/></section></div>
+    if((role==='customer' && activeNav==='Garment inspection') || (role==='shop_owner' && activeNav==='Quality inspection')) return <InspectionWorkspace role={role}/>
+    if(role==='customer' && activeNav==='Payments') return <div className="feature-grid billing-layout"><PaymentWorkspace/><aside className="feature-panel platinum-panel"><span className="demo-tag">SECURE BILLING EXPERIENCE</span><div className="platinum-card-art"><div className="card-chip"></div><span className="card-contactless">)))</span><strong>FRESHFOLD</strong><small>PLATINUM MEMBER</small><b>•••• &nbsp; •••• &nbsp; •••• &nbsp; 2048</b><em>VISA</em></div><h3>Premium, protected payments</h3><p className="feature-muted">Payments open Razorpay Checkout. Confirmation is accepted only after the server verifies the Razorpay signature.</p></aside></div>
 
     if(role==='customer' && activeNav==='My orders') return <section className="feature-panel"><h2>Order history</h2><p className="feature-muted">Your actual orders will appear here after booking. The sample order is kept separate from your real account records.</p>{demoCustomer}</section>
 
-    if(role==='customer' && activeNav==='Find laundry') return <section className="feature-panel"><span className="demo-tag">SHOP DISCOVERY</span><h2>Find a laundry near you</h2><p className="feature-muted">Nearby shop results will load from approved, listed shop profiles when location and shop data are configured.</p><div className="shop-demo-card"><div className="shop-demo-image"><Store size={30}/></div><div><h3>Royal Garment Care</h3><p>Fictional sample shop · Patna, Bihar</p><span className="demo-tag">DEMO SHOP · NOT BOOKABLE</span></div></div><div className="notice notice-info">Google Maps and live shop discovery require your Maps API configuration and participating shop records.</div></section>
+    if(role==='customer' && activeNav==='Find laundry') return <section className="feature-panel"><span className="demo-tag">GOOGLE MAPS DISCOVERY</span><h2>Find a laundry near you</h2><p className="feature-muted">Search the map for laundry services. Add a restricted Google Maps Embed API key in your environment settings to activate the live map.</p><GoogleLaundryMap/><div className="notice notice-info">Map search uses Google Maps Embed. Live FreshFold shop listings and booking still require approved shop records and a Places/search backend.</div></section>
 
     if(role==='customer' && activeNav==='Pickup & delivery') return <section className="feature-panel"><h2>Pickup & delivery</h2><p className="feature-muted">Manage collection and return addresses, preferred time slots and delivery progress.</p><div className="detail-line"><span>Sample collection</span><strong>Customer address · Demo only</strong></div><div className="detail-line"><span>Sample return</span><strong>Expected after 2 days</strong></div><div className="notice notice-info">Live scheduling and driver assignment will appear when pickup and delivery records are connected.</div></section>
 
     if(role==='customer' && activeNav==='My addresses') return <section className="feature-panel"><h2>Saved addresses</h2><p className="feature-muted">Your pickup and delivery addresses will be saved to your account. No sample address is presented as a real address.</p><div className="notice notice-info">Address management requires the addresses table and its user-specific Row Level Security policies.</div></section>
 
-    if(role==='shop_owner' && activeNav==='Overview') return <div className="feature-grid"><section className="feature-panel"><span className="demo-tag">DEMO WORKSPACE · NOT REAL REVENUE</span><h2>Shop operations preview</h2><p className="feature-muted">Example shop workflow for Royal Garment Care, a fictional Patna business.</p><div className="demo-order-card"><div className="demo-card-top"><span className="demo-tag">SAMPLE ORDER FF-DEMO-001</span><span className="demo-status">Awaiting shop processing</span></div><h3>Achyuta · 1 formal shirt</h3><p>Premium dry cleaning · Sample return after 2 days · Sample value ₹180</p><div className="demo-timeline"><span className="done">Received</span><span className="current">Inspect</span><span>Clean</span><span>Quality check</span><span>Dispatch</span></div></div></section><aside className="feature-panel"><h2>Shop quick actions</h2>{['Incoming orders','Services & pricing','Pickup management','Quality inspection'].map(label=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}>{label}<ArrowRight size={15}/></button>)}</aside></div>
+    if(role==='shop_owner' && activeNav==='Overview') return <div className="feature-grid"><section className="feature-panel"><span className="demo-tag">DEMO WORKSPACE · NOT REAL REVENUE</span><h2>Shop operations preview</h2><p className="feature-muted">Example shop workflow for Royal Garment Care, a fictional Patna business.</p><div className="demo-order-card"><div className="demo-card-top"><span className="demo-tag">SAMPLE ORDER FF-DEMO-001</span><span className="demo-status">Awaiting shop processing</span></div><h3>Achyuta · 1 formal shirt</h3><p>Premium dry cleaning · Sample return after 2 days · Sample value ₹180</p><div className="demo-timeline"><span className="done">Received</span><span className="current">Inspect</span><span>Clean</span><span>Quality check</span><span>Dispatch</span></div></div></section><aside className="feature-panel overview-visual"><img src="/assets/freshfold-laundry-team.webp" alt="FreshFold laundry professionals at work"/><div className="overview-visual-caption"><span className="demo-tag">SHOP FLOOR</span><h2>Care, craft and consistency.</h2><p>Your team’s daily garment-care hub.</p></div><div className="overview-quick-actions">{['Incoming orders','Pickup management','Quality inspection'].map(label=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}>{label}<ArrowRight size={15}/></button>)}</div></aside></div>
 
-    if(role==='delivery' && activeNav==='Overview') return <div className="feature-grid"><section className="feature-panel"><span className="demo-tag">DEMO ASSIGNMENT · NOT DISPATCHED</span><h2>Delivery workspace preview</h2><div className="demo-order-card"><div className="demo-order-heading"><div className="demo-garment-icon"><Truck size={24}/></div><div><h3>Sample garment return</h3><p>FF-DEMO-001 · Royal Garment Care, Patna (fictional)</p></div></div><div className="demo-order-grid"><div><small>Task</small><strong>Return delivery</strong></div><div><small>Customer</small><strong>Achyuta (demo)</strong></div><div><small>Schedule</small><strong>After 2 days</strong></div><div><small>Task status</small><strong>Example only</strong></div></div></div></section><aside className="feature-panel"><h2>Delivery actions</h2>{['New assignments','Pickup tasks','Delivery tasks','Navigation','Availability'].map(label=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}>{label}<ArrowRight size={15}/></button>)}</aside></div>
+    if(role==='delivery' && activeNav==='Overview') return <div className="feature-grid"><section className="feature-panel"><span className="demo-tag">DEMO ASSIGNMENT · NOT DISPATCHED</span><h2>Delivery workspace preview</h2><div className="demo-order-card"><div className="demo-order-heading"><div className="demo-garment-icon"><Truck size={24}/></div><div><h3>Sample garment return</h3><p>FF-DEMO-001 · Royal Garment Care, Patna (fictional)</p></div></div><div className="demo-order-grid"><div><small>Task</small><strong>Return delivery</strong></div><div><small>Customer</small><strong>Achyuta (demo)</strong></div><div><small>Schedule</small><strong>After 2 days</strong></div><div><small>Task status</small><strong>Example only</strong></div></div></div></section><aside className="feature-panel overview-visual"><img src="/assets/freshfold-laundry-team.webp" alt="FreshFold team preparing garments for delivery"/><div className="overview-visual-caption"><span className="demo-tag">DELIVERY PARTNER</span><h2>From our hands to their home.</h2><p>Keep every pickup and return moving.</p></div><div className="overview-quick-actions">{['New assignments','Pickup tasks','Delivery tasks','Navigation'].map(label=><button className="quick-link" key={label} onClick={()=>setActiveNav(label)}>{label}<ArrowRight size={15}/></button>)}</div></aside></div>
 
     const copyByNav:Record<string,{title:string,description:string,steps:string[]}>={
       'Services & pricing':{title:'Services & pricing',description:'Create and maintain the services offered by your laundry business.',steps:['Add garment categories and service descriptions','Set price per piece, kg, pair or set','Publish only services your shop can fulfil']},
@@ -485,7 +504,7 @@ function Dashboard({ role, email, activeNav, setActiveNav, menuOpen, setMenuOpen
       <div className="sidebar-bottom"><div className="help-card"><Sparkles size={17}/><strong>Need a hand?</strong><small>FreshFold support is here to help.</small></div><button className="logout-button" onClick={onSignOut}><LogOut size={17}/>Sign out</button></div>
     </aside>
     <section className="dashboard-main">
-      <header className="dashboard-topbar"><button className="icon-button mobile-only" onClick={()=>setMenuOpen(!menuOpen)}><Menu/></button><div className="breadcrumb">Workspace <ChevronRight size={14}/><strong>{activeNav}</strong></div><div className="top-actions"><button className="icon-button" aria-label="Notifications"><Bell/></button><div className="profile-menu-wrap"><button className="user-chip profile-trigger" onClick={()=>setProfileMenu(!profileMenu)} aria-expanded={profileMenu}><span>{avatarUrl?<img src={avatarUrl} alt=""/>:(profileName||email||'F').slice(0,1).toUpperCase()}</span><div><strong>{profileName||roleTitle}</strong><small>{email||'Signed-in account'}</small></div><ChevronRight size={13}/></button>{profileMenu&&<div className="profile-dropdown"><button onClick={()=>{setActiveNav(role==='delivery'?'Profile':'Profile & settings');setProfileMenu(false)}}><UserRound size={15}/> Edit profile</button><button onClick={()=>{setProfileMenu(false);onSignOut()}}><LogOut size={15}/> Sign out</button></div>}</div></div></header>
+      <header className="dashboard-topbar"><button className="icon-button mobile-only" onClick={()=>setMenuOpen(!menuOpen)}><Menu/></button><div className="breadcrumb">Workspace <ChevronRight size={14}/><strong>{activeNav}</strong></div><div className="top-actions"><div className="notification-wrap"><button className="icon-button notification-trigger" aria-label="Notifications" aria-expanded={notificationOpen} onClick={()=>{setNotificationOpen(open=>!open);if(!notificationOpen)void loadNotifications()}}><Bell/>{unreadCount>0&&<span className="notification-count">{unreadCount>9?'9+':unreadCount}</span>}</button>{notificationOpen&&<div className="notification-popover"><div className="notification-head"><strong>Notifications</strong><button onClick={()=>void loadNotifications()}>Refresh</button></div>{notificationError&&<p className="notification-empty">{notificationError}</p>}{notificationBusy?<p className="notification-empty">Loading notifications…</p>:notifications.length===0?<p className="notification-empty">You’re all caught up. New order and account updates will appear here.</p>:notifications.map(item=><button className={`notification-item ${item.read_at?'is-read':''}`} key={item.id} onClick={()=>void markNotificationRead(item.id)}><strong>{item.title}</strong><span>{item.body}</span><small>{new Date(item.created_at).toLocaleString()} · {item.read_at?'Read':'Mark as read'}</small></button>)}</div>}</div><div className="profile-menu-wrap"><button className="user-chip profile-trigger" onClick={()=>setProfileMenu(!profileMenu)} aria-expanded={profileMenu}><span>{avatarUrl?<img src={avatarUrl} alt=""/>:(profileName||email||'F').slice(0,1).toUpperCase()}</span><div><strong>{profileName||roleTitle}</strong><small>{email||'Signed-in account'}</small></div><ChevronRight size={13}/></button>{profileMenu&&<div className="profile-dropdown"><button onClick={()=>{setActiveNav(role==='delivery'?'Profile':'Profile & settings');setProfileMenu(false)}}><UserRound size={15}/> Edit profile</button><button onClick={()=>{setProfileMenu(false);onSignOut()}}><LogOut size={15}/> Sign out</button></div>}</div></div></header>
       <div className="dashboard-content">
         <div className="dashboard-welcome"><div><div className="eyebrow"><span/> {roleTitle.toUpperCase()} WORKSPACE</div><h1>{activeNav==='Overview'?'Good to have you here.':activeNav}</h1><p>Manage your FreshFold activity from one place.</p></div><div className="date-chip"><Clock3 size={15}/> Live workspace</div></div>
         {!isSupabaseConfigured&&<div className="notice notice-info"><AlertCircle size={18}/><span>Supabase is not configured. The demonstration experience is available, but real accounts and transactions require your Supabase environment settings.</span></div>}
@@ -496,6 +515,92 @@ function Dashboard({ role, email, activeNav, setActiveNav, menuOpen, setMenuOpen
       </div>
     </section>
   </main>
+}
+
+type PayableOrder={id:string,order_number:number,status:string,estimated_total:number,final_total:number|null,currency:string,payment_status:string}
+function PaymentWorkspace(){
+  const [orders,setOrders]=useState<PayableOrder[]>([])
+  const [loading,setLoading]=useState(true)
+  const [busyOrder,setBusyOrder]=useState('')
+  const [message,setMessage]=useState('')
+  const loadOrders=async()=>{
+    if(!supabase){setLoading(false);setMessage('Connect Supabase to load payable orders.');return}
+    setLoading(true)
+    const {data:{user}}=await supabase.auth.getUser()
+    if(!user){setLoading(false);setMessage('Please sign in again.');return}
+    const {data,error}=await supabase.from('orders').select('id,order_number,status,estimated_total,final_total,currency,payment_status').eq('customer_id',user.id).order('created_at',{ascending:false})
+    if(error)setMessage(error.message);else setOrders((data??[]) as PayableOrder[])
+    setLoading(false)
+  }
+  useEffect(()=>{void loadOrders()},[])
+  const pay=async(order:PayableOrder)=>{
+    if(!supabase)return
+    let checkoutOpened=false
+    setBusyOrder(order.id);setMessage('Preparing secure payment…')
+    try{
+      const {data:created,error:createError}=await supabase.functions.invoke('create-payment-order',{body:{order_id:order.id}})
+      if(createError)throw createError
+      if(!created?.success)throw new Error(created?.error||'Could not create payment order.')
+      const win=window as any
+      if(!win.Razorpay){
+        await new Promise<void>((resolve,reject)=>{
+          const script=document.createElement('script')
+          script.src='https://checkout.razorpay.com/v1/checkout.js'
+          script.onload=()=>resolve();script.onerror=()=>reject(new Error('Razorpay Checkout could not be loaded. Check your network or content-security policy.'))
+          document.body.appendChild(script)
+        })
+      }
+      const checkout=new win.Razorpay({
+        key:created.key_id,
+        amount:created.amount,
+        currency:created.currency,
+        name:'FreshFold',
+        description:`Payment for order #${order.order_number}`,
+        order_id:created.razorpay_order_id,
+        theme:{color:'#c7a66b'},
+        handler:async(response:any)=>{
+          try{
+            setMessage('Verifying payment securely…')
+            const {data:verified,error:verifyError}=await supabase!.functions.invoke('verify-payment',{body:{payment_id:created.payment_id,razorpay_order_id:response.razorpay_order_id,razorpay_payment_id:response.razorpay_payment_id,razorpay_signature:response.razorpay_signature}})
+            if(verifyError)throw verifyError
+            if(!verified?.success)throw new Error(verified?.error||'Payment verification failed.')
+            setMessage('Payment verified successfully. Your order is marked paid.')
+            await loadOrders()
+          }catch(error){setMessage(error instanceof Error?error.message:'Payment verification failed.')}
+          finally{setBusyOrder('')}
+        },
+        modal:{ondismiss:()=>{setBusyOrder('');setMessage('Payment window closed. Your order has not been marked paid.')}}
+      })
+      checkout.on('payment.failed',(failure:any)=>{setBusyOrder('');setMessage(failure?.error?.description||'Payment failed. You can try again.')})
+      checkout.open()
+      checkoutOpened=true
+      setMessage('Complete payment in the Razorpay secure checkout window.')
+    }catch(error){setMessage(error instanceof Error?error.message:'Payment could not be started.')}
+    finally{if(!checkoutOpened)setBusyOrder('')}
+  }
+  return <section className="feature-panel payment-workspace"><div className="feature-heading"><div><span className="panel-icon"><CreditCard size={18}/></span><div><h2>Payments & receipts</h2><p>Pay only for your authenticated FreshFold orders.</p></div></div><button className="icon-button" onClick={()=>void loadOrders()} aria-label="Refresh orders"><RefreshCw size={16}/></button></div>
+    {loading?<p className="feature-muted">Loading your orders…</p>:orders.length===0?<p className="feature-muted">No orders are available for payment yet. Orders will appear here after they are created.</p>:<div className="payable-order-list">{orders.map(order=>{const amount=Number(order.final_total??order.estimated_total??0);return <article className="payable-order" key={order.id}><div><span className="demo-tag">ORDER #{order.order_number}</span><h3>{order.status.replaceAll('_',' ')}</h3><p>{new Intl.NumberFormat('en-IN',{style:'currency',currency:order.currency||'INR'}).format(amount)}</p></div><div className="payable-action">{order.payment_status==='paid'?<span className="paid-pill"><CheckCircle2 size={14}/> Paid</span>:<button className="button button-gold" disabled={busyOrder===order.id||amount<=0} onClick={()=>void pay(order)}>{busyOrder===order.id?'Preparing…':'Pay securely'} <ArrowRight size={15}/></button>}</div></article>})}</div>}
+    {message&&<div className="notice notice-info" role="status">{message}</div>}
+    <p className="feature-muted">Payment status is updated only after server-side Razorpay signature verification. The order total is calculated from the database, not from browser input.</p>
+  </section>
+}
+
+function GoogleLaundryMap(){
+  const [query,setQuery]=useState('laundry near me')
+  const [location,setLocation]=useState<{lat:number,lng:number}|null>(null)
+  const [message,setMessage]=useState('')
+  const key=(import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string|undefined)?.trim()
+  const useMyLocation=()=>{
+    if(!navigator.geolocation){setMessage('Location is not available in this browser.');return}
+    setMessage('Requesting your location…')
+    navigator.geolocation.getCurrentPosition(
+      position=>{setLocation({lat:position.coords.latitude,lng:position.coords.longitude});setMessage('Showing map around your current location.')},
+      ()=>setMessage('Location permission was not granted. Search by area instead.'),
+      {enableHighAccuracy:true,timeout:10000,maximumAge:60000}
+    )
+  }
+  const mapUrl=key?`https://www.google.com/maps/embed/v1/search?key=${encodeURIComponent(key)}&q=${encodeURIComponent(query||'laundry near me')}${location?`&center=${location.lat},${location.lng}&zoom=13`:''}`:''
+  return <div className="google-map-panel"><div className="map-search-row"><input value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Enter')setQuery(event.currentTarget.value)}} placeholder="Search laundry, dry cleaning or area"/><button className="button button-gold" onClick={useMyLocation}><MapPin size={15}/> Use my location</button></div>{message&&<p className="feature-muted" role="status">{message}</p>}{key?<iframe title="Google Maps laundry search" src={mapUrl} loading="lazy" referrerPolicy="no-referrer-when-downgrade" allowFullScreen/>:<div className="map-key-placeholder"><Map size={34}/><strong>Google Maps key required</strong><span>Add VITE_GOOGLE_MAPS_API_KEY to .env.local and enable Maps Embed API in Google Cloud.</span></div>}</div>
 }
 
 function DemoReceipt(){
