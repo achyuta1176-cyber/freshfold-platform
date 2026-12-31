@@ -1,4 +1,3 @@
-
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Camera,
@@ -195,12 +194,16 @@ export default function InspectionWorkspace({
 
   // LOAD PHOTOGRAPHS
   const refreshPhotos = useCallback(async () => {
-    if (!supabase || !selectedOrder) {
+    // Store Supabase in a local constant so TypeScript
+    // can safely verify it is not null inside async callbacks.
+    const client = supabase
+
+    if (!client || !selectedOrder) {
       setPhotos([])
       return
     }
 
-    const { data, error } = await supabase
+    const { data, error } = await client
       .from('clothing_photos')
       .select(
         'id,order_id,storage_path,photo_stage,view_side,created_at,uploaded_by'
@@ -213,13 +216,16 @@ export default function InspectionWorkspace({
     const rows = (data ?? []) as PhotoRow[]
 
     const signed = await Promise.all(
-      rows.map(async row => {
+      rows.map(async (row): Promise<GalleryPhoto | null> => {
         const { data: urlData, error: urlError } =
-          await supabase.storage
+          await client.storage
             .from('garment-inspections')
             .createSignedUrl(row.storage_path, 60 * 20)
 
-        if (urlError || !urlData) return null
+        if (urlError || !urlData) {
+          console.error('Photo URL error:', urlError)
+          return null
+        }
 
         return {
           ...row,
@@ -228,7 +234,9 @@ export default function InspectionWorkspace({
       })
     )
 
-    setPhotos(signed.filter(Boolean) as GalleryPhoto[])
+    setPhotos(signed.filter(
+      (photo): photo is GalleryPhoto => photo !== null
+    ))
   }, [selectedOrder])
 
   useEffect(() => {
