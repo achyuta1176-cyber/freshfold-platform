@@ -136,26 +136,30 @@ export default function InspectionWorkspace({ role }: { role: Role }) {
         await supabase.storage.from('garment-inspections').remove([path])
         throw rowError
       }
-      if (stage === 'after') {
-        const { data: existing, error: inspectionReadError } = await supabase.from('ai_inspections')
-          .select('id').eq('order_id', selectedOrder).order('created_at', { ascending: false }).limit(1).maybeSingle()
-        if (inspectionReadError) throw inspectionReadError
-        const { data: beforeRows, error: beforeReadError } = await supabase.from('clothing_photos')
-          .select('storage_path').eq('order_id', selectedOrder).eq('photo_stage', 'before')
-          .order('created_at', { ascending: false }).limit(1)
-        if (beforeReadError) throw beforeReadError
-        const inspectionValues = {
-          order_id: selectedOrder,
-          before_image: beforeRows?.[0]?.storage_path ?? null,
-          after_image: path,
-          ai_status: 'awaiting_customer',
-          customer_decision: 'pending',
-          reclean_status: null
-        }
-        const inspectionWrite = existing
-          ? await supabase.from('ai_inspections').update(inspectionValues).eq('id', existing.id)
-          : await supabase.from('ai_inspections').insert(inspectionValues)
-        if (inspectionWrite.error) throw inspectionWrite.error
+     if (stage === 'after') {
+  setMessage('Photograph uploaded. Starting AI inspection...');
+
+  const { data: aiResult, error: aiError } =
+    await supabase.functions.invoke('inspect-garment', {
+      body: {
+        order_id: selectedOrder
+      }
+    });
+
+  if (aiError) {
+    console.error('AI Inspection Error:', aiError);
+    throw aiError;
+  }
+
+  if (!aiResult?.success) {
+    throw new Error(
+      aiResult?.error || 'AI inspection could not be completed.'
+    );
+  }
+
+  setMessage('AI garment inspection completed successfully!');
+  console.log('AI Inspection Report:', aiResult.report);
+}
       }
       setFile(null); if (preview) URL.revokeObjectURL(preview); setPreview('')
       setMessage('Photograph uploaded securely.')
@@ -217,3 +221,4 @@ export default function InspectionWorkspace({ role }: { role: Role }) {
     </section>
   </div>
 }
+
